@@ -1,0 +1,547 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — The Mobile Chapter (Multi-Vendor Marketplace)
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - name: string (required, 1..100 chars)
+//   - email: string (required, valid email, 5..254 chars, immutable on update)
+//   - phone: string (required, 7..25 chars)
+//   - role: string enum ['customer', 'seller', 'admin'] (required, 'customer' or 'seller' on owner create, immutable on update)
+//   - businessTitle: string | null (optional, 0..120 chars)
+//   - storeId: string | null (optional, 1..128 chars; == uid for sellers when set, immutable on update)
+//   - wishlist: list<string> (required, max 200 product IDs, each 1..100 chars)
+//   - createdAt: timestamp (required, recent/server time on create, immutable on update)
+//
+// Collection: sellers (public storefront profiles)
+// Document ID: {sellerId} (owner Firebase Auth UID for self-registered sellers)
+// Fields:
+//   - id: string (required, 1..128 chars, matches sellerId on create, immutable on update)
+//   - ownerName: string (required, 1..100 chars)
+//   - storeName: string (required, 2..120 chars)
+//   - bio: string (required, 0..600 chars)
+//   - city: string (required, 1..100 chars)
+//   - phone: string (required, 7..25 chars)
+//   - gstNumber: string | null (optional, 0..30 chars)
+//   - rating: number (required, 0..5; admin-mutable only)
+//   - isVerified: bool (required; admin-mutable only)
+//   - accentColorHex: int (required, 0..4294967295)
+//   - createdAt: timestamp (required, recent/server time on create, immutable on update)
+//
+// Collection: products
+// Document ID: {productId}
+// Fields:
+//   - id: string (required, 1..100 chars, matches productId on create, immutable on update)
+//   - name: string (required, 1..200 chars)
+//   - brand: string (required, 1..100 chars)
+//   - category: string (required, 1..60 chars)
+//   - description: string (required, 0..2000 chars)
+//   - price: number (required, > 0 and <= 100,000,000)
+//   - oldPrice: number (required, >= 0 and <= 100,000,000)
+//   - rating: number (required, 0..5)
+//   - reviews: int (required, >= 0 and <= 10,000,000)
+//   - iconCode: string (required, 1..80 chars)
+//   - colorHex: int (required, 0..4294967295)
+//   - specs: map (required, max 30 entries)
+//   - optionColors: list (required, max 20 items; int colorHex or short string)
+//   - condition: string enum ['preOwned', 'refurbished', 'brandNew'] (required)
+//   - grade: string (required, 1..40 chars)
+//   - batteryHealth: int | null (optional, 0..100 when int)
+//   - warrantyMonths: int (required, 0..120)
+//   - stock: int (required, 0..100,000; customers may only decrement)
+//   - checksPassed: list<string> (required, max 30 items, each 1..100 chars)
+//   - imageUrls: list<string> | null (optional, max 5 items; each string <= 350,000 chars — data:image/...;base64,... or https:// URLs)
+//   - isFeatured: bool (required)
+//   - sellerId: string (required, 1..128 chars, == request.auth.uid for seller create, immutable on update)
+//   - sellerName: string (required, 1..120 chars)
+//   - sellerCity: string (required, 1..100 chars)
+//   - createdAt: timestamp (required, immutable on update)
+//
+// Collection: orders
+// Document ID: {orderId}
+// Fields:
+//   - id: string (required, 1..100 chars, matches orderId on create, immutable on update)
+//   - customerId: string (required, 1..128 chars, == request.auth.uid on create, immutable on update)
+//   - customerName: string (required, 1..120 chars)
+//   - customerEmail: string (required, valid email, 5..254 chars)
+//   - customerPhone: string (required, 7..25 chars)
+//   - address: string (required, 5..500 chars)
+//   - items: list<map> (required, 1..50 line items; may include sellerId & sellerName)
+//   - sellerIds: list<string> (required, 1..50 unique seller UIDs represented in the order, each 1..128 chars)
+//   - subtotal: number (required, >= 0 and <= 1,000,000,000)
+//   - discount: number (required, >= 0 and <= subtotal)
+//   - delivery: number (required, >= 0 and <= 1,000,000)
+//   - total: number (required, >= 0 and <= 1,000,000,000)
+//   - paymentMethod: string enum ['upi', 'card', 'netBanking', 'emi', 'cod'] (required)
+//   - paymentStatus: string enum ['Paid', 'Pay on Delivery'] (required)
+//   - transactionId: string (required, 1..120 chars)
+//   - status: string enum ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'] (required, 'pending' on create)
+//   - emiMonths: int | null (optional, 1..120 when int)
+//   - createdAt: timestamp (required, recent/server time on create, immutable on update)
+//
+// Collection: requests
+// Document ID: {requestId}
+// Fields:
+//   - id: string (required, 1..100 chars, matches requestId on create, immutable on update)
+//   - customerId: string (required, 1..128 chars, == request.auth.uid on create, immutable on update)
+//   - type: string enum ['repair', 'sourcing'] (required)
+//   - customerName: string (required, 1..120 chars)
+//   - customerPhone: string (required, 7..25 chars)
+//   - city: string (required, 1..100 chars)
+//   - deviceModel: string (required, 1..150 chars)
+//   - details: string (required, 1..2000 chars)
+//   - budget: string (required, 0..100 chars)
+//   - status: string enum ['newRequest', 'contacted', 'completed'] (required, 'newRequest' on create)
+//   - createdAt: timestamp (required, recent/server time on create, immutable on update)
+//
+// Note: Seller onboarding writes users/{uid} before sellers/{uid} (sequentially,
+// so exists()/get() in getUserRole() observes the registered seller role).
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path-scoped resource
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user is the owner of an existing document via customerId
+    function isCustomerOwner() {
+      return isAuthenticated() && resource.data.customerId == request.auth.uid;
+    }
+
+    // Safely read the caller's role from users/{uid} (checks exists before get)
+    function getUserRole() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', null)
+        : null;
+    }
+
+    // Check if the authenticated user is a platform admin via custom claim or user role doc
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.get('admin', false) == true ||
+        getUserRole() == 'admin'
+      );
+    }
+
+    // Check if the authenticated user is a seller via custom claim or user role doc
+    function isSeller() {
+      return isAuthenticated() && (
+        request.auth.token.get('seller', false) == true ||
+        getUserRole() == 'seller'
+      );
+    }
+
+    // Check if the authenticated user is either a seller or platform admin
+    function isSellerOrAdmin() {
+      return isAdmin() || isSeller();
+    }
+
+    // Alias for business accounts (sellers and platform admins)
+    function isBusiness() {
+      return isSellerOrAdmin();
+    }
+
+    // Verify required keys are present
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Verify only allowed keys are present (blocks schema pollution)
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Verify specified immutable fields were not altered on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string type and length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate optional/nullable string field
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidString(data[field], minLen, maxLen);
+    }
+
+    // Validate optional/nullable bounded integer field
+    function isValidOptionalInt(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    // Validate email format and length
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 5 &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate email matches Auth token when token email is present
+    function matchesAuthEmailIfPresent(email) {
+      return !('email' in request.auth.token) ||
+             !(request.auth.token.email is string) ||
+             email.lower() == request.auth.token.email.lower();
+    }
+
+    // Validate timestamp is recent (tolerates serverTimestamp() and minor client clock skew)
+    function isRecentOrServerTime(ts) {
+      return ts is timestamp &&
+             ts > request.time - duration.value(10, 'm') &&
+             ts < request.time + duration.value(5, 'm');
+    }
+
+    // Validate string list bounds and boundary elements (CEL has no list loops)
+    function isValidStringList(listVal, minLen, maxLen, itemMinLen, itemMaxLen) {
+      return listVal is list &&
+             listVal.size() >= minLen &&
+             listVal.size() <= maxLen &&
+             (listVal.size() == 0 ||
+              (isValidString(listVal[0], itemMinLen, itemMaxLen) &&
+               isValidString(listVal[listVal.size() - 1], itemMinLen, itemMaxLen)));
+    }
+
+    // Validate product optionColors list (int ARGB values or short hex strings)
+    function isValidColorOption(val) {
+      return (val is int && val >= 0 && val <= 4294967295) ||
+             isValidString(val, 1, 20);
+    }
+
+    function isValidColorOptionList(listVal) {
+      return listVal is list &&
+             listVal.size() <= 20 &&
+             (listVal.size() == 0 ||
+              (isValidColorOption(listVal[0]) &&
+               isValidColorOption(listVal[listVal.size() - 1])));
+    }
+
+    // Validate optional product imageUrls list (max 5 strings, each <= 350,000 chars;
+    // covers data:image/...;base64,... data URLs and https:// URLs without expensive regex on large payloads)
+    function isValidImageUrl(val) {
+      return val is string && val.size() <= 350000;
+    }
+
+    function isValidOptionalImageUrls(data) {
+      return !('imageUrls' in data) ||
+             data.imageUrls == null ||
+             (data.imageUrls is list &&
+              data.imageUrls.size() <= 5 &&
+              (data.imageUrls.size() == 0 || isValidImageUrl(data.imageUrls[0])) &&
+              (data.imageUrls.size() < 2 || isValidImageUrl(data.imageUrls[1])) &&
+              (data.imageUrls.size() < 3 || isValidImageUrl(data.imageUrls[2])) &&
+              (data.imageUrls.size() < 4 || isValidImageUrl(data.imageUrls[3])) &&
+              (data.imageUrls.size() < 5 || isValidImageUrl(data.imageUrls[4])));
+    }
+
+    // Validate an order line item map shape, allowed keys, and numeric sanity
+    function isValidOrderLineItem(item, sellerIds) {
+      let allowedKeys = [
+        'productId', 'productName', 'brand', 'condition',
+        'unitPrice', 'qty', 'sellerId', 'sellerName'
+      ];
+      return item is map &&
+             item.size() > 0 &&
+             item.keys().hasOnly(allowedKeys) &&
+             (!('productId' in item) || isValidString(item.productId, 1, 100)) &&
+             (!('productName' in item) || isValidString(item.productName, 1, 200)) &&
+             (!('brand' in item) || isValidString(item.brand, 1, 100)) &&
+             (!('condition' in item) || item.condition in ['preOwned', 'refurbished', 'brandNew']) &&
+             (!('qty' in item) || (item.qty is int && item.qty > 0 && item.qty <= 1000)) &&
+             (!('unitPrice' in item) || (item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 100000000)) &&
+             (!('sellerId' in item) || (isValidString(item.sellerId, 1, 128) && item.sellerId in sellerIds)) &&
+             (!('sellerName' in item) || isValidString(item.sellerName, 1, 120));
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUser(data) {
+      let required = ['name', 'email', 'phone', 'role', 'wishlist', 'createdAt'];
+      let allowed = ['name', 'email', 'phone', 'role', 'businessTitle', 'storeId', 'wishlist', 'createdAt'];
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, allowed) &&
+             isValidString(data.name, 1, 100) &&
+             isValidEmail(data.email) &&
+             isValidString(data.phone, 7, 25) &&
+             data.role in ['customer', 'seller', 'admin'] &&
+             isValidOptionalString(data, 'businessTitle', 0, 120) &&
+             isValidOptionalString(data, 'storeId', 1, 128) &&
+             isValidStringList(data.wishlist, 0, 200, 1, 100) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidSeller(data) {
+      let required = [
+        'id', 'ownerName', 'storeName', 'bio', 'city',
+        'phone', 'rating', 'isVerified', 'accentColorHex', 'createdAt'
+      ];
+      let allowed = [
+        'id', 'ownerName', 'storeName', 'bio', 'city',
+        'phone', 'gstNumber', 'rating', 'isVerified', 'accentColorHex', 'createdAt'
+      ];
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, allowed) &&
+             isValidString(data.id, 1, 128) &&
+             isValidString(data.ownerName, 1, 100) &&
+             isValidString(data.storeName, 2, 120) &&
+             isValidString(data.bio, 0, 600) &&
+             isValidString(data.city, 1, 100) &&
+             isValidString(data.phone, 7, 25) &&
+             isValidOptionalString(data, 'gstNumber', 0, 30) &&
+             data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+             data.isVerified is bool &&
+             data.accentColorHex is int && data.accentColorHex >= 0 && data.accentColorHex <= 4294967295 &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      let required = [
+        'id', 'name', 'brand', 'category', 'description',
+        'price', 'oldPrice', 'rating', 'reviews',
+        'iconCode', 'colorHex', 'specs', 'optionColors',
+        'condition', 'grade', 'warrantyMonths', 'stock',
+        'checksPassed', 'isFeatured',
+        'sellerId', 'sellerName', 'sellerCity',
+        'createdAt'
+      ];
+      let allowed = [
+        'id', 'name', 'brand', 'category', 'description',
+        'price', 'oldPrice', 'rating', 'reviews',
+        'iconCode', 'colorHex', 'specs', 'optionColors',
+        'condition', 'grade', 'batteryHealth', 'warrantyMonths', 'stock',
+        'checksPassed', 'imageUrls', 'isFeatured',
+        'sellerId', 'sellerName', 'sellerCity',
+        'createdAt'
+      ];
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, allowed) &&
+             isValidString(data.id, 1, 100) &&
+             isValidString(data.name, 1, 200) &&
+             isValidString(data.brand, 1, 100) &&
+             isValidString(data.category, 1, 60) &&
+             isValidString(data.description, 0, 2000) &&
+             data.price is number && data.price > 0 && data.price <= 100000000 &&
+             data.oldPrice is number && data.oldPrice >= 0 && data.oldPrice <= 100000000 &&
+             data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+             data.reviews is int && data.reviews >= 0 && data.reviews <= 10000000 &&
+             isValidString(data.iconCode, 1, 80) &&
+             data.colorHex is int && data.colorHex >= 0 && data.colorHex <= 4294967295 &&
+             data.specs is map && data.specs.size() <= 30 &&
+             isValidColorOptionList(data.optionColors) &&
+             data.condition in ['preOwned', 'refurbished', 'brandNew'] &&
+             isValidString(data.grade, 1, 40) &&
+             isValidOptionalInt(data, 'batteryHealth', 0, 100) &&
+             data.warrantyMonths is int && data.warrantyMonths >= 0 && data.warrantyMonths <= 120 &&
+             data.stock is int && data.stock >= 0 && data.stock <= 100000 &&
+             isValidStringList(data.checksPassed, 0, 30, 1, 100) &&
+             isValidOptionalImageUrls(data) &&
+             data.isFeatured is bool &&
+             isValidString(data.sellerId, 1, 128) &&
+             isValidString(data.sellerName, 1, 120) &&
+             isValidString(data.sellerCity, 1, 100) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      let required = [
+        'id', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+        'address', 'items', 'sellerIds', 'subtotal', 'discount', 'delivery', 'total',
+        'paymentMethod', 'paymentStatus', 'transactionId', 'status', 'createdAt'
+      ];
+      let allowed = [
+        'id', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+        'address', 'items', 'sellerIds', 'subtotal', 'discount', 'delivery', 'total',
+        'paymentMethod', 'paymentStatus', 'transactionId', 'status', 'emiMonths', 'createdAt'
+      ];
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, allowed) &&
+             isValidString(data.id, 1, 100) &&
+             isValidString(data.customerId, 1, 128) &&
+             isValidString(data.customerName, 1, 120) &&
+             isValidEmail(data.customerEmail) &&
+             isValidString(data.customerPhone, 7, 25) &&
+             isValidString(data.address, 5, 500) &&
+             isValidStringList(data.sellerIds, 1, 50, 1, 128) &&
+             data.sellerIds.toSet().size() == data.sellerIds.size() &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+             isValidOrderLineItem(data.items[0], data.sellerIds) &&
+             isValidOrderLineItem(data.items[data.items.size() - 1], data.sellerIds) &&
+             data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000 &&
+             data.discount is number && data.discount >= 0 && data.discount <= data.subtotal &&
+             data.delivery is number && data.delivery >= 0 && data.delivery <= 1000000 &&
+             data.total is number && data.total >= 0 && data.total <= 1000000000 &&
+             data.paymentMethod in ['upi', 'card', 'netBanking', 'emi', 'cod'] &&
+             data.paymentStatus in ['Paid', 'Pay on Delivery'] &&
+             isValidString(data.transactionId, 1, 120) &&
+             data.status in ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'] &&
+             isValidOptionalInt(data, 'emiMonths', 1, 120) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidRequest(data) {
+      let required = [
+        'id', 'customerId', 'type', 'customerName', 'customerPhone',
+        'city', 'deviceModel', 'details', 'budget', 'status', 'createdAt'
+      ];
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, required) &&
+             isValidString(data.id, 1, 100) &&
+             isValidString(data.customerId, 1, 128) &&
+             data.type in ['repair', 'sourcing'] &&
+             isValidString(data.customerName, 1, 120) &&
+             isValidString(data.customerPhone, 7, 25) &&
+             isValidString(data.city, 1, 100) &&
+             isValidString(data.deviceModel, 1, 150) &&
+             isValidString(data.details, 1, 2000) &&
+             isValidString(data.budget, 0, 100) &&
+             data.status in ['newRequest', 'contacted', 'completed'] &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Users: contains PII — readable only by owner or platform admin.
+    // Self-registration strictly locked to role in ['customer', 'seller'] (NEVER 'admin').
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      allow create: if isOwner(uid) &&
+                       isValidUser(request.resource.data) &&
+                       request.resource.data.role in ['customer', 'seller'] &&
+                       (!('storeId' in request.resource.data) ||
+                        request.resource.data.storeId == null ||
+                        (request.resource.data.role == 'seller' &&
+                         request.resource.data.storeId == uid)) &&
+                       matchesAuthEmailIfPresent(request.resource.data.email) &&
+                       isRecentOrServerTime(request.resource.data.createdAt);
+
+      allow update: if (
+                       (isOwner(uid) &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'wishlist', 'businessTitle'])) ||
+                       (isAdmin() &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'businessTitle']))
+                     ) && isValidUser(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // Sellers: public storefront profiles (Amazon-style seller pages).
+    // Owners manage editable storefront fields; rating & isVerified are admin-only on update.
+    match /sellers/{sellerId} {
+      allow read: if true;
+
+      allow create: if isSellerOrAdmin() &&
+                       isValidSeller(request.resource.data) &&
+                       request.resource.data.id == sellerId &&
+                       (request.auth.uid == sellerId || isAdmin()) &&
+                       isRecentOrServerTime(request.resource.data.createdAt);
+
+      allow update: if (
+                       (isOwner(sellerId) &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerName', 'storeName', 'bio', 'city', 'phone', 'gstNumber', 'accentColorHex'])) ||
+                       (isAdmin() &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerName', 'storeName', 'bio', 'city', 'phone', 'gstNumber', 'accentColorHex', 'isVerified', 'rating']))
+                     ) && isValidSeller(request.resource.data);
+
+      allow delete: if isAdmin();
+    }
+
+    // Products: public storefront catalog.
+    // Admins manage all products; sellers manage only their own products (immutable sellerId).
+    // Authenticated customers may only decrement stock during checkout.
+    match /products/{productId} {
+      allow read: if true;
+
+      allow create: if isValidProduct(request.resource.data) &&
+                       request.resource.data.id == productId &&
+                       (isAdmin() ||
+                        (isSeller() && request.resource.data.sellerId == request.auth.uid));
+
+      allow update: if (
+                       (isAdmin() &&
+                        areImmutableFieldsUnchanged(['id', 'createdAt', 'sellerId'])) ||
+                       (isSeller() &&
+                        resource.data.sellerId == request.auth.uid &&
+                        areImmutableFieldsUnchanged(['id', 'createdAt', 'sellerId'])) ||
+                       (isAuthenticated() &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']) &&
+                        request.resource.data.stock is int &&
+                        request.resource.data.stock >= 0 &&
+                        request.resource.data.stock < resource.data.stock)
+                     ) && isValidProduct(request.resource.data);
+
+      allow delete: if isAdmin() ||
+                       (isSeller() && resource.data.sellerId == request.auth.uid);
+    }
+
+    // Orders: customer PII & transaction records — readable by customer owner, admin,
+    // or sellers included in sellerIds. Sellers/admins update status & paymentStatus only.
+    match /orders/{orderId} {
+      allow read: if isCustomerOwner() ||
+                     isAdmin() ||
+                     (isSeller() && request.auth.uid in resource.data.sellerIds);
+
+      allow create: if isAuthenticated() &&
+                       isValidOrder(request.resource.data) &&
+                       request.resource.data.id == orderId &&
+                       request.resource.data.customerId == request.auth.uid &&
+                       request.resource.data.status == 'pending' &&
+                       isRecentOrServerTime(request.resource.data.createdAt);
+
+      allow update: if (isAdmin() ||
+                        (isSeller() && request.auth.uid in resource.data.sellerIds)) &&
+                       isValidOrder(request.resource.data) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentStatus']);
+
+      allow delete: if false;
+    }
+
+    // Repair & custom sourcing requests: customer PII — readable by owner or business accounts.
+    // Customers create with status == 'newRequest'; business accounts update status; admins delete.
+    match /requests/{requestId} {
+      allow read: if isCustomerOwner() || isBusiness();
+
+      allow create: if isAuthenticated() &&
+                       isValidRequest(request.resource.data) &&
+                       request.resource.data.id == requestId &&
+                       request.resource.data.customerId == request.auth.uid &&
+                       request.resource.data.status == 'newRequest' &&
+                       isRecentOrServerTime(request.resource.data.createdAt);
+
+      allow update: if isBusiness() &&
+                       isValidRequest(request.resource.data) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+
+      allow delete: if isAdmin();
+    }
+
+    // Default deny-all for all other collections and paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
