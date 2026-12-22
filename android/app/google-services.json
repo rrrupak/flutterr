@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "546780907075",
+    "project_id": "the-mobile-chapter-app",
+    "storage_bucket": "the-mobile-chapter-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:546780907075:android:56bb24beaf89cb043536f6",
+        "android_client_info": {
+          "package_name": "com.themobilechapter.the_mobile_chapter"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyByYEwaZ7fhwpyNO2uWpOTrVcXL5txabbg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
